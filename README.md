@@ -3,26 +3,22 @@
 # Enkrip
 
 > [!WARNING]
-> **Enkrip is deprecated and no longer maintained.** It supports only Active Record 5.2, which no longer gets security fixes. Use [Active Record Encryption](https://guides.rubyonrails.org/active_record_encryption.html), which is built into Rails 7.0 and newer. To move existing Enkrip data, follow [MIGRATION.md](MIGRATION.md).
+> **Enkrip is deprecated for production use.** Version 1.0 is a learning rewrite for Rails 8. For production, use [Active Record Encryption](https://guides.rubyonrails.org/active_record_encryption.html), which is built into Rails 7.0 and newer and supports key rotation and queries on encrypted columns. To move existing Enkrip data, follow [MIGRATION.md](MIGRATION.md).
 
-Encrypt & decrypt Active Record's model attributes with [ActiveSupport::MessageEncryptor](https://api.rubyonrails.org/v5.2.1/classes/ActiveSupport/MessageEncryptor.html). See [Enkrip Example Rails Application](https://github.com/kuntoaji/enkrip_example) for demo.
+Enkrip encrypts Active Record attributes with [ActiveSupport::MessageEncryptor](https://api.rubyonrails.org/classes/ActiveSupport/MessageEncryptor.html) (AES-256-GCM). Each encrypted attribute uses a custom attribute type, so:
 
-## Goals
+* The value in memory is always plaintext of the right class (`String`, `Integer`, `BigDecimal`, and so on).
+* Only the value in the database is ciphertext.
+* Validations, dirty tracking, `update_columns`, and `insert_all` work as usual.
 
-* Seamlessly encrypt and decrypt value for both string and numeric attribute
-* Compatible with Active Model validation
-* Automatically convert numeric attributes to desired format after decryption
+## Requirements
 
-## Limitations
-
-* All attributes that are defined in `numeric_attributes` will be forced to use UTF-8 encoding
-* Enkrip requires Active Record 5.2 or newer
-* Does not compatible with [activerecord-import](https://rubygems.org/gems/activerecord-import)
-* In some cases, does not compatible with [ActiveRecord::Attributes](https://api.rubyonrails.org/classes/ActiveRecord/Attributes/ClassMethods.html)
+* Ruby 3.2 or newer
+* Active Record 8.0 or 8.1
 
 ## Installation
 
-Add `enkrip` to your Rails app’s Gemfile and run bundle install:
+Add `enkrip` to your Gemfile and run `bundle install`:
 
 ```ruby
 gem 'enkrip'
@@ -30,32 +26,43 @@ gem 'enkrip'
 
 ## Configuration
 
-After installation, you need to define `ENKRIP_LENGTH`, `ENKRIP_SALT`, and `ENKRIP_SECRET` environment variables:
+Enkrip needs a secret (at least 32 bytes) and a salt (at least 16 bytes). Generate them:
 
-```bash
-# example
-# 32 is default value from ActiveSupport::MessageEncryptor.key_len
-export ENKRIP_LENGTH=32
+```ruby
+require 'securerandom'
+SecureRandom.hex(32) # secret
+SecureRandom.hex(16) # salt
+```
 
-# you can generate this value with SecureRandom.random_bytes(YOUR_ENKRIP_LENGTH)
-export ENKRIP_SALT=random_salt_with_length_32
+Store both values in Rails credentials (`bin/rails credentials:edit`) or in a secrets manager. Do not put them in a plaintext `.env` file:
 
-# 32 random characters
-export ENKRIP_SECRET=random_secret_with_length_32
+```yaml
+enkrip:
+  secret: <64 hex characters>
+  salt: <32 hex characters>
+```
+
+Then configure Enkrip in an initializer. `Enkrip.configure` raises `Enkrip::ConfigurationError` if a value is missing or too short, so a bad value stops the app at boot:
+
+```ruby
+# config/initializers/enkrip.rb
+Enkrip.configure(
+  secret: Rails.application.credentials.dig(:enkrip, :secret),
+  salt: Rails.application.credentials.dig(:enkrip, :salt)
+)
 ```
 
 ## Usage
 
-Use `text` data type for encrypted attributes
+Use the `text` column type for encrypted attributes, whatever the attribute type is:
 
 ```ruby
-# migration
-
-class CreatePosts < ActiveRecord::Migration[5.2]
+class CreatePosts < ActiveRecord::Migration[8.1]
   def change
     create_table :posts do |t|
       t.text :my_string
       t.text :my_numeric
+      t.text :price
 
       t.timestamps
     end
@@ -63,77 +70,56 @@ class CreatePosts < ActiveRecord::Migration[5.2]
 end
 ```
 
-After run the migration, define your encrypted attributes
+Declare the encrypted attributes with `enkrip`. The `type` option and any other options select the attribute type, as in `attribute name, type, **options`. The default type is `:string`:
 
 ```ruby
-# Active Record model
-
-class Post < ActiveRecord::Base
+class Post < ApplicationRecord
   include Enkrip::Model
 
-  enkrip_configure do |config|
-    config.string_attributes << :my_string
-    config.numeric_attributes << :my_numeric
-    config.purpose = :example # optional, default is nil
-    config.convert_method_for_numeric_attribute = :to_f # optional, default is to_i
-    config.default_value_if_numeric_attribute_blank =  0.0 # optional, default is 0
-  end
+  enkrip :my_string, purpose: :post
+  enkrip :my_numeric, type: :integer, purpose: :post
+  enkrip :price, type: :decimal, precision: 10, scale: 2
 
   validates :my_numeric, numericality: { greater_than: 0 }
   validates :my_string, presence: true
 end
 ```
 
-You can check encrypted value from rails console with raw query
+`purpose` is optional. A value encrypted with one purpose cannot be decrypted with another purpose, so a ciphertext copied from one column into another column does not decrypt.
 
 ```ruby
-# Rails 5.2 console
-post = Post.new => #<Post id: nil, my_string: nil, my_numeric: nil, created_at: nil, updated_at: nil>
-post.valid? # => false
-post.errors.full_messages # => ["My numeric must be greater than 0", "My string can't be blank"]
-
-post.my_string = "aloha" # => "aloha"
-post.my_numeric = 5 # => 5
-post.save # => true
-
-raw = ActiveRecord::Base.connection.exec_query 'SELECT my_string, my_numeric FROM posts limit 1'
-
-raw.rows.first[raw.columns.find_index('my_string')]
-# => "TUVQcnRBck5oYzMvRlRZUWR3Mzlzdz09LS1tZ09xNGNYbnkzdFc2d1duMEIrdUdBPT0=--ffae1f04753ca5c636915746a4c6fccf81897138"
-
-raw.rows.first[raw.columns.find_index('my_numeric')]
-# => "TkdSbURRNzVMbUF6MjF0bjI2ZEtmQT09LS1rRHhqQ2xpWGhYaHBoRlhCRnVZSmh3PT0=--74e45e6c96df78258a1731994a71a74c5047d655"
-
-post.reload
-post.my_string # => "aloha"
+post = Post.create!(my_string: 'aloha', my_numeric: '5', price: '9.99')
 post.my_numeric # => 5
+
+ActiveRecord::Base.connection.select_value('SELECT my_string FROM posts LIMIT 1')
+# => "Miiym4QLKiYHFVvl...--qq96w95UU1DZc+Qg--qJ4hDjx27d7KXqGAAq5vcw==" (ciphertext--nonce--auth tag)
+
+post.reload.my_string # => "aloha"
+post.changed?         # => false
 ```
 
-## Usage For non-Active Record Model
-You can use `Enkrip::Engine.encrypt` and `Enkrip::Engine.decrypt` to encrypt and decrypt a value.
+### Encrypt values outside a model
 
 ```ruby
-my_string = 'hello world'
+ciphertext = Enkrip.encrypt('hello world', purpose: :example)
 
-encrypted_my_string = Enkrip::Engine.encrypt my_string
-# => "MzZ1M0RDSWdQQ0VaRVJXT3NBYlVTWExWVnVSbXNBeXRMSC9wYWdoeW5Ddz0tLVNVT2l6NDJCd1ZxbW1lYnl2eC9PakE9PQ==--c7436c403595c18fef802a51be29f73d5bb73f19"
-
-Enkrip::Engine.decrypt encrypted_my_string
-# => "hello world"
+Enkrip.decrypt(ciphertext, purpose: :example) # => "hello world"
+Enkrip.decrypt(ciphertext, purpose: :other)   # raises Enkrip::DecryptionError
+Enkrip.decrypt(ciphertext)                    # raises Enkrip::DecryptionError
 ```
 
-You can pass `purpose` to the `Enkrip::Engine.decrypt` and `Enkrip::Engine.encrypt`.
-```ruby
-# you can pass purpose parameter, default purpose is nil.
-second_string = 'hello world 2'
-another_encrypted_my_string = Enkrip::Engine.encrypt second_string, purpose: :example_purpose
+`Enkrip.encrypt` accepts any value that JSON can represent, except `nil`.
 
-Enkrip::Engine.decrypt another_encrypted_my_string, purpose: :random_purpose # => nil
-Enkrip::Engine.decrypt another_encrypted_my_string # => nil
-Enkrip::Engine.decrypt another_encrypted_my_string, purpose: :example_purpose # => "hello world 2"
+## Errors
 
+* `Enkrip::ConfigurationError`: Enkrip is not configured, or the secret or the salt is too short.
+* `Enkrip::DecryptionError`: the ciphertext is invalid, the key is wrong, or the purpose does not match. Enkrip never returns `nil` for a value that it cannot decrypt, so a wrong key cannot replace stored data with `nil`.
 
-```
+## Limitations
+
+* You cannot query an encrypted column with `where(my_string: 'aloha')`. Each encryption uses a random nonce, so the same value gives a different ciphertext every time.
+* Enkrip has no key rotation. If you change the secret or the salt, Enkrip cannot read the existing data.
+* Enkrip 1.0 cannot read data that Enkrip 0.1.x wrote, and Enkrip 0.1.x cannot read data that Enkrip 1.0 wrote.
 
 ## License
 

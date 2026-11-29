@@ -2,7 +2,14 @@
 
 This guide moves data that Enkrip encrypted to [Active Record Encryption](https://guides.rubyonrails.org/active_record_encryption.html), which is built into Rails 7.0 and newer. The guide was tested with Rails 8.1 against data that Enkrip wrote on Active Support 5.2.
 
-Enkrip requires Active Record 5.2, so you cannot install it next to Rails 7. This guide uses a small decryptor that reads the old Enkrip values without the gem.
+Enkrip 0.1.x requires Active Record 5.2, so you cannot install it next to Rails 7. This guide uses a small decryptor that reads the old Enkrip values without the gem.
+
+> [!NOTE]
+> This guide is for data that Enkrip 0.1.x wrote. Enkrip 1.0 uses a different format and runs on Rails 8. To migrate data from Enkrip 1.0:
+>
+> - Keep the gem and the `Enkrip.configure` initializer until Step 8. Skip Step 1.
+> - Skip Step 3. In Step 6, remove `require "enkrip_legacy"`, use `Enkrip.decrypt` instead of `EnkripLegacy.decrypt`, and run the task without the `ENKRIP_*` variables.
+> - In Step 8, remove the gem, the initializer, and the Enkrip secret and salt instead of the `ENKRIP_*` variables.
 
 ## Before you start
 

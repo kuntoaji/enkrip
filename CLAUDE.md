@@ -4,35 +4,38 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Enkrip is a Ruby gem that encrypts and decrypts Active Record model attributes with `ActiveSupport::MessageEncryptor`. Supported Active Record versions: `>= 5.2, < 6` (see `enkrip.gemspec`).
+Enkrip is a Ruby gem that encrypts Active Record attributes with `ActiveSupport::MessageEncryptor` (AES-256-GCM). Version 1.0 is a learning rewrite; the README still marks the gem as deprecated for production in favor of Active Record Encryption. Supported versions: Ruby `>= 3.2`, Active Record `>= 8.0, < 9` (see `enkrip.gemspec`).
 
 ## Commands
 
 - Install dependencies: `bundle install`
-- Run all tests (default Rake task): `bundle exec rake` or `bundle exec rake test`
-- Run one test file: `bundle exec ruby -Itest test/test_enkrip.rb`
-- Run one test method: `bundle exec ruby -Itest test/test_enkrip.rb -n test_encryption_decryption`
+- Run tests and RuboCop (default Rake task): `bundle exec rake`
+- Run only tests: `bundle exec rake test`
+- Run only RuboCop: `bundle exec rubocop`
+- Run one test file: `bundle exec ruby -Itest test/test_model.rb`
+- Run one test method: `bundle exec ruby -Itest test/test_model.rb -n test_loaded_record_is_not_dirty`
+- Test against Active Record 8.0: prefix a command with `BUNDLE_GEMFILE=gemfiles/activerecord_8_0.gemfile` (run `bundle install` with that prefix first).
 - Build the gem: `gem build enkrip.gemspec`
 
-The dependency pins are old (`Gemfile.lock` was bundled with Bundler 1.16.6; gemspec pins `activerecord < 6`, `bundler ~> 1.16`, `rake ~> 12.3`, `sqlite3 ~> 0`). On a modern Ruby (verified on 4.0.7), `bundle exec rake` fails with `Could not find gem 'sqlite3 (~> 0)'`. Use a Ruby version that matches these pins, or update the pins first.
+Lockfiles are not committed (`.gitignore`): each CI job resolves gems for its own Ruby, because RuboCop dependencies on Ruby 4 need Ruby 3.3+. `gemfiles/activerecord_8_0.gemfile` pins `json < 3`, because Active Support 8.0 passes `quirks_mode` to `JSON.generate`, which json 3.x rejects.
 
-There is no linter configured. `spec.files` uses `git ls-files`, so a new file must be tracked by git to ship in the gem.
+`spec.files` lists `lib/**/*.rb` and the four top-level docs explicitly. A new file outside `lib/` does not ship unless you add it there.
+
+CI (`.github/workflows/ci.yml`) runs Ruby 3.2 to 4.0 against both Gemfiles, plus a RuboCop job. Actions are pinned to commit SHAs.
 
 ## Architecture
 
-- `lib/enkrip.rb` loads `active_record`, then `version`, `engine`, and `model`.
-- `lib/enkrip/engine.rb` reads `ENKRIP_LENGTH`, `ENKRIP_SALT`, and `ENKRIP_SECRET` **at load time** and derives `Enkrip::KEY` with `ActiveSupport::KeyGenerator`. One class-level `MessageEncryptor` (`@@verifier`) backs `Enkrip::Engine.encrypt` / `.decrypt`, which both accept a `purpose:` keyword. A purpose mismatch makes `decrypt` return `nil`.
-  - Consequence: set the env vars before you require `enkrip`. `test/test_helper.rb` does this, then builds an in-memory SQLite schema and an `ExampleModel`.
-- `lib/enkrip/model.rb` is an `ActiveSupport::Concern`:
-  - Callbacks: `before_save :encrypt`, then `after_save :decrypt` and `after_find :decrypt`. In-memory attribute values stay plaintext; only the stored column values are ciphertext. Blank values are not encrypted.
-  - `enkrip_configure` yields an `OpenStruct` (`string_attributes`, `numeric_attributes`, `purpose`, `convert_method_for_numeric_attribute` default `:to_i`, `default_value_if_numeric_attribute_blank` default `0`) and stores it in the model constant `ENCRYPTED_CONFIG`. Call it once per model.
-  - For each numeric attribute, it defines a reader override that calls `super`, forces UTF-8, and applies the convert method. Encrypted columns must be `text`, because numeric values are stored as ciphertext strings.
+- `lib/enkrip.rb` defines the error classes (`Error`, `ConfigurationError`, `DecryptionError`) and the module API: `Enkrip.configure(secret:, salt:)`, `Enkrip.engine`, `Enkrip.encrypt`, `Enkrip.decrypt`. `configure` builds the engine at once, so bad values fail at boot. `engine` raises `ConfigurationError` before `configure`.
+- `lib/enkrip/engine.rb` validates the secret (>= 32 bytes) and the salt (>= 16 bytes), derives the key with `KeyGenerator` (SHA256, 2**16 iterations), and builds one `MessageEncryptor` with every option pinned (`aes-256-gcm`, `serializer: :json`). `encrypt(nil)` raises `ArgumentError`. `decrypt` raises `DecryptionError` on a purpose mismatch (a `nil` result) and on `InvalidMessage`. It never returns `nil`.
+- `lib/enkrip/type.rb` is `Enkrip::Type < ActiveModel::Type::Value`. It wraps a subtype: `cast` and `type` delegate to the subtype; `serialize` encrypts `subtype.serialize(value)`; `deserialize` decrypts, then calls `subtype.deserialize`. `nil` stays `nil`; empty strings are encrypted. `changed_in_place?` compares decrypted values, because GCM ciphertext differs on every call.
+- `lib/enkrip/model.rb` is an `ActiveSupport::Concern` with one macro, `enkrip(*names, type: :string, purpose: nil, **options)`. It calls `attribute name, Enkrip::Type.new(subtype: ActiveRecord::Type.lookup(type, **options), purpose:)`. `ActiveRecord::Type.lookup` is `:nodoc:` API, and it needs the adapter config when the model class loads.
+- `test/test_helper.rb` configures Enkrip with random `SecureRandom` values, builds an in-memory SQLite schema, and defines `ExampleModel`. Tests are `Minitest::Test` classes in `test/test_engine.rb` and `test/test_model.rb`.
 
-## Known limitations (from README)
+## Gotchas
 
-- Not compatible with `activerecord-import`.
-- Can conflict with `ActiveRecord::Attributes` in some cases.
-- Numeric attributes are forced to UTF-8.
+- Encrypted columns must be `text`, whatever the attribute type.
+- `where(attr: value)` and `update_all(attr: value)` send the value through the type. `where` cannot match (random nonce). `update_all` with a ciphertext encrypts it a second time; use raw SQL in tests that need to plant a ciphertext.
+- 1.0 cannot read 0.1.x data. `MIGRATION.md` covers moving 0.1.x data to Active Record Encryption.
 
 ## Release notes
 
