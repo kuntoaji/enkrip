@@ -1,47 +1,25 @@
 # frozen_string_literal: true
 
 module Enkrip
+  # Adds the `enkrip` macro to an Active Record model.
+  #
+  #   class Post < ApplicationRecord
+  #     include Enkrip::Model
+  #
+  #     enkrip :title, purpose: :post
+  #     enkrip :views, type: :integer
+  #   end
   module Model
     extend ActiveSupport::Concern
 
-    included do
-      after_find :decrypt
-      before_save :encrypt
-      after_save :decrypt
-
-      def encrypt
-        self.class::ENCRYPTED_CONFIG.all_attributes.each do |attr|
-          self[attr] = Enkrip::Engine.encrypt(self[attr], purpose: self.class::ENCRYPTED_CONFIG.purpose) if respond_to?(attr) && self[attr].present?
-        end
-      end
-
-      def decrypt
-        self.class::ENCRYPTED_CONFIG.all_attributes.each do |attr|
-          self[attr] = Enkrip::Engine.decrypt(self[attr], purpose: self.class::ENCRYPTED_CONFIG.purpose) if respond_to?(attr) && self[attr].present?
-        end
-      end
-    end
-
     class_methods do
-      def enkrip_configure
-        config = OpenStruct.new(
-          string_attributes: [],
-          numeric_attributes: [],
-          purpose: nil,
-          convert_method_for_numeric_attribute: :to_i,
-          default_value_if_numeric_attribute_blank: 0
-        )
+      # Declares encrypted attributes. `type` and `options` select the subtype,
+      # as in `attribute name, type, **options`. The database column must be `text`.
+      def enkrip(*names, type: :string, purpose: nil, **options)
+        raise ArgumentError, 'enkrip needs at least one attribute name' if names.empty?
 
-        yield config
-
-        config.all_attributes = config.string_attributes + config.numeric_attributes
-        const_set :ENCRYPTED_CONFIG, config
-
-        config.numeric_attributes.each do |attr|
-          define_method(attr) do
-            value = super()
-            value.present? ? value.force_encoding('UTF-8').send(config.convert_method_for_numeric_attribute) : config.default_value_if_numeric_attribute_blank
-          end
+        names.each do |name|
+          attribute name, Enkrip::Type.new(subtype: ActiveRecord::Type.lookup(type, **options), purpose: purpose)
         end
       end
     end

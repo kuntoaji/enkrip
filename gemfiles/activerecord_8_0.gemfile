@@ -1,0 +1,8 @@
+# frozen_string_literal: true
+
+eval_gemfile '../Gemfile'
+
+gem 'activerecord', '~> 8.0.0'
+
+# Active Support 8.0 passes `quirks_mode` to JSON.generate, which json 3.x rejects.
+gem 'json', '< 3'

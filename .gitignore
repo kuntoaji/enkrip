@@ -1,1 +1,7 @@
 *.gem
+/pkg/
+/.bundle/
+
+# A library does not ship its lockfile. Each CI job resolves gems for its own Ruby.
+/Gemfile.lock
+/gemfiles/*.lock

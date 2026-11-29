@@ -1,21 +1,27 @@
-require 'date'
+# frozen_string_literal: true
+
 require_relative 'lib/enkrip/version'
 
 Gem::Specification.new do |spec|
   spec.name        = 'enkrip'
   spec.version     = Enkrip::VERSION
-  spec.date        = Date.today.to_s
-  spec.summary     = 'encrypt & decrypt Active Record attributes with Message Encryptor'
-  spec.description = 'Enkrip will encrypt & decrypt Active Record attributes seamlessly with Message Encryptor. By default compatible with Active model validation'
+  spec.summary     = 'Encrypt and decrypt Active Record attributes with ActiveSupport::MessageEncryptor'
+  spec.description = 'Enkrip encrypts Active Record attributes with AES-256-GCM through a custom attribute type. ' \
+                     'It works with Active Model validations and dirty tracking.'
   spec.author      = 'Kunto Aji Kristianto'
   spec.email       = 'kuntoaji@kaklabs.com'
-  spec.files       = `git ls-files -z`.split("\x0")
-  spec.homepage    = 'http://github.com/kuntoaji/enkrip'
+  spec.homepage    = 'https://github.com/kuntoaji/enkrip'
   spec.license     = 'MIT'
 
-  spec.add_dependency 'activerecord', '>= 5.2', '< 6'
-  spec.add_development_dependency 'bundler', '~> 1.16'
-  spec.add_development_dependency 'rake', '~> 12.3'
-  spec.add_development_dependency 'minitest', '~> 5.11'
-  spec.add_development_dependency 'sqlite3', '~> 0'
+  spec.required_ruby_version = '>= 3.2'
+
+  spec.files = Dir['lib/**/*.rb'] + %w[README.md CHANGELOG.md MIGRATION.md LICENSE.txt]
+
+  spec.metadata = {
+    'source_code_uri' => spec.homepage,
+    'changelog_uri' => "#{spec.homepage}/blob/master/CHANGELOG.md",
+    'rubygems_mfa_required' => 'true'
+  }
+
+  spec.add_dependency 'activerecord', '>= 8.0', '< 9'
 end
